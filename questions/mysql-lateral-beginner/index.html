@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="MySQLのLATERAL派生テーブルを、全件計算と必要分だけの計算の違いから初心者向けに解説する技術ノート。" />
+    <meta property="og:image" content="mysql-lateral-beginner-figure-1.png" />
+    <title>MySQLのLATERAL入門：必要な行だけ計算してSQLを速くする</title>
+    <link rel="stylesheet" href="../../styles/site.css" />
+  </head>
+  <body class="note">
+    <article>
+      <p class="eyebrow">Question Note / MySQL</p>
+      <h1>MySQLのLATERAL入門：必要な行だけ計算してSQLを速くする</h1>
+      <p class="meta">最終更新: 2026-07-13</p>
+
+      <p>ANDPADの技術ブログでは、API内のSQLに <code>LATERAL</code> を使い、クエリ時間を94.7msから0.236msへ短縮した事例が紹介されています。数字だけを見ると魔法の構文に見えますが、ポイントは単純です。<strong>使わないデータまで先に計算していた処理を、必要なデータだけ計算する形へ変えた</strong>のです。</p>
+
+      <figure class="editorial-diagram">
+        <img src="mysql-lateral-beginner-figure-1.png" alt="全件を先に計算する処理と、LATERALで必要な3行だけ計算する処理の比較図" />
+        <figcaption>使わない行まで計算せず、必要な分だけを処理するのが今回の改善の中心です。</figcaption>
+      </figure>
+
+      <h2>最初に知っておきたい言葉</h2>
+      <dl>
+        <dt><strong>テーブル</strong></dt><dd>行と列でデータを保存する表です。</dd>
+        <dt><strong>JOIN</strong></dt><dd>関連する複数の表を、IDなどを手がかりに結び付ける操作です。</dd>
+        <dt><strong>サブクエリ（副問い合わせ）</strong></dt><dd>SQLの中に書く別のSQLです。集計結果を一時的な表のように扱えます。</dd>
+        <dt><strong>外側のクエリ</strong></dt><dd>サブクエリを包んでいる側のSQLです。</dd>
+        <dt><strong>実行計画</strong></dt><dd>データベースがSQLをどの順番・方法で処理するかを示す計画です。</dd>
+      </dl>
+
+      <h2>何が遅かったのか</h2>
+      <p>元のSQLは、承認フローに付く条件をサブクエリで集計し、その結果を <code>flows</code> テーブルへ結合していました。しかし、画面で必要なのは3件だけなのに、サブクエリは全クライアント分の数万行を先に集計していました。</p>
+      <pre><code>SELECT ...
+FROM flows AS f
+LEFT JOIN (
+  SELECT c.flow_id, ...
+  FROM flow_conditions AS c
+  GROUP BY c.flow_id
+) AS cf ON f.id = cf.flow_id;</code></pre>
+      <p>これは、3冊だけ借りたいのに、図書館の全蔵書を先に分類してから3冊を取り出すようなものです。通常の派生テーブルは外側の <code>f.id</code> を直接参照できないため、サブクエリの中で対象を3件に絞れませんでした。</p>
+
+      <h2>LATERALが変えること</h2>
+      <p><code>LATERAL</code> を付けたサブクエリは、外側のクエリが今処理している行の値を参照できます。外側から <code>f.id</code> を1件ずつ受け取る「小さな関数」と考えると分かりやすいでしょう。</p>
+      <pre><code>SELECT ...
+FROM flows AS f
+LEFT JOIN LATERAL (
+  SELECT c.flow_id, ...
+  FROM flow_conditions AS c
+  WHERE c.flow_id = f.id
+  GROUP BY c.flow_id
+) AS cf ON TRUE;</code></pre>
+      <p>重要な変更は、<code>LEFT JOIN LATERAL</code> と書き、サブクエリ内で <code>WHERE c.flow_id = f.id</code> と絞り込むことです。これで「全件を1回集計」から「必要なflowだけ、その場で集計」へ処理方法が変わります。<code>ON TRUE</code> は、結合条件をサブクエリ内の <code>WHERE</code> で表現しているため、結合自体は常に成立させる書き方です。</p>
+
+      <figure class="editorial-diagram">
+        <img src="mysql-lateral-beginner-figure-2.png" alt="外側クエリのflow_idをLATERALサブクエリへ渡して検索範囲を絞る仕組みの図" />
+        <figcaption>LATERALを使うと、外側の行のIDをサブクエリ内の絞り込みに利用できます。</figcaption>
+      </figure>
+
+      <h2>どのくらい速くなったのか</h2>
+      <table>
+        <thead><tr><th>指標</th><th>変更前</th><th>変更後</th></tr></thead>
+        <tbody>
+          <tr><td>サブクエリの集計</td><td>数万行を1回</td><td>1行 × 3回</td></tr>
+          <tr><td>SQL全体</td><td>94.7ms</td><td>0.236ms</td></tr>
+          <tr><td>APIの平均レイテンシ</td><td>157ms</td><td>71.6ms</td></tr>
+          <tr><td>APIのP95レイテンシ</td><td>206ms</td><td>111ms</td></tr>
+        </tbody>
+      </table>
+      <p>SQL単体では99.75%短縮され、API全体でも平均・P95ともに約半分になりました。SQL以外の処理もあるため、SQLの改善率とAPI全体の改善率は同じにはなりません。</p>
+
+      <h2>LATERALが常に速いわけではない</h2>
+      <p><code>LATERAL</code> のサブクエリは、外側の行ごとに実行されます。外側が3行なら3回、324行なら324回です。ANDPADの検証では324行でも97.5msから12.8msへ短縮できましたが、外側の件数が増えるほど処理時間が増える構造は残っています。</p>
+      <p>つまり、次の2つを比較して選ぶ必要があります。</p>
+      <ul>
+        <li><strong>通常の派生テーブル：</strong>広い範囲を一度だけ集計する</li>
+        <li><strong>LATERAL：</strong>狭い範囲を外側の行数ぶん繰り返し集計する</li>
+      </ul>
+      <p>外側の行が少なく、サブクエリ側の全件集計が大きいほど <code>LATERAL</code> が有利です。反対に、外側の行が非常に多い場合は、繰り返し回数が増えて変更前より遅くなる可能性があります。</p>
+
+      <figure class="editorial-diagram">
+        <img src="mysql-lateral-beginner-figure-3.png" alt="外側の行数が増えるとLATERALの繰り返しコストが増え、全件集計と逆転し得ることを示す概念図" />
+        <figcaption>LATERALの有利・不利は外側の行数によって変わるため、最大件数での測定と監視が必要です。</figcaption>
+      </figure>
+
+      <h2>初心者が試すときの手順</h2>
+      <ol>
+        <li><code>EXPLAIN ANALYZE</code> で、推測ではなく遅い処理を特定する。</li>
+        <li>サブクエリが大量の行を計算したあと、少数しか使っていない箇所を探す。</li>
+        <li>外側のIDでサブクエリを絞れるか検討する。</li>
+        <li>実際に近いデータ量で変更前後を測る。平均的な件数だけでなく最大件数でも試す。</li>
+        <li>本番導入後は、外側の行数とレイテンシを継続して監視する。</li>
+      </ol>
+      <aside>
+        <p><strong>注意：</strong><code>LATERAL</code> 派生テーブルはMySQL 8.0.14以降で利用できます。インデックスの有無やデータ分布でも結果は変わるため、構文を書き換えただけで速くなると決めつけないでください。</p>
+      </aside>
+
+      <h2>まとめ</h2>
+      <p><code>LATERAL</code> の本質は、外側の行をサブクエリへ渡せることです。それによって「全部計算して少し使う」を「必要な分だけ計算する」へ変えられます。一方で、外側の行が増えると実行回数も増えます。<strong>実行計画を読み、少ない場合と多い場合の両方を測り、導入後も監視する</strong>ところまでが安全な性能改善です。</p>
+
+      <section class="sources">
+        <h2>Sources</h2>
+        <ul>
+          <li><a href="https://tech.andpad.co.jp/entry/2026/07/10/100000">ANDPAD Tech Blog「MySQLのLATERALでSQLを99.75%高速化した話」</a></li>
+          <li><a href="https://dev.mysql.com/doc/refman/8.0/en/lateral-derived-tables.html">MySQL 8.0 Reference Manual: Lateral Derived Tables</a></li>
+          <li><a href="https://dev.mysql.com/doc/refman/8.0/en/explain.html">MySQL 8.0 Reference Manual: EXPLAIN Statement</a></li>
+        </ul>
+      </section>
+    </article>
+  </body>
+</html>
