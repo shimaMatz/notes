@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="FlutterとUnityを同じアプリ内で高速につなぐライブラリpopopo-ipcの全体像を、なぜ必要か・何が速いか・4つの部品構成から初心者向けに解説する技術ノート。" />
+    <meta property="og:image" content="popopo-ipc-overview-figure-1.png" />
+    <title>popopo-ipcとは何か：FlutterとUnityを高速につなぐ仕組みの全体像</title>
+    <link rel="stylesheet" href="../../styles/site.css" />
+  </head>
+  <body class="note">
+    <article>
+      <p class="eyebrow">Question Note / popopo-ipc</p>
+      <h1>popopo-ipcとは何か：FlutterとUnityを高速につなぐ仕組みの全体像</h1>
+      <p class="meta">最終更新: 2026-07-24</p>
+
+      <p><strong>popopo-ipc</strong> は、1つのアプリの中に同居した <strong>Flutter（Dart）</strong> と <strong>Unity（C#）</strong> の間で、メッセージを極めて高速にやりとりするためのライブラリ群です。名前の "ipc" は inter/intra process communication（プロセス間通信）に由来します。自分のスタックから遠くて読み始めづらい、というときに最初の1本として全体像を掴むためのノートです。</p>
+
+      <figure class="editorial-diagram">
+        <img src="popopo-ipc-overview-figure-1.png" alt="Flutter側のDartとUnity側のC#が、中央のRust製ネイティブライブラリを共有して直接つながることを示す構成図" />
+        <figcaption>DartとC#が、真ん中のRust製ネイティブライブラリを共有して直接つながるのが構成の核です。</figcaption>
+      </figure>
+
+      <h2>最初に知っておきたい言葉</h2>
+      <dl>
+        <dt><strong>Flutter / Dart</strong></dt><dd>アプリのUIを作るフレームワークと、その言語です。</dd>
+        <dt><strong>Unity / C#</strong></dt><dd>3Dやゲーム表現を作るエンジンと、その言語です。</dd>
+        <dt><strong>埋め込み（embed）</strong></dt><dd>Flutterの画面の中にUnityの描画を差し込むことです。</dd>
+        <dt><strong>メッセージング</strong></dt><dd>2つの実行環境の間でデータを送受信することです。</dd>
+        <dt><strong>ネイティブライブラリ</strong></dt><dd>OSが直接実行できる、コンパイル済みの部品です。</dd>
+      </dl>
+
+      <h2>そもそもなぜ両者をつなぐのか</h2>
+      <p>地図アプリに3Dの建物や車をUnityで描いて重ねる、といったケースでは、Flutterで作ったUIの中にUnityの描画画面を埋め込みます（<code>flutter_embed_unity</code> などを使います）。このとき「ボタンが押された」をUnityに伝えたり、「オブジェクトがタップされた」をFlutterに返したりと、<strong>2つの実行環境の間でデータを往復させる</strong>必要が出てきます。</p>
+      <p>FlutterとUnityは、同じアプリの中にいても本来は別々の世界です。DartのオブジェクトをC#がそのまま読むことはできず、間に「橋渡し」が要ります。その橋渡しをどう作るかで、アプリの反応速度が大きく変わります。</p>
+
+      <figure class="editorial-diagram">
+        <img src="popopo-ipc-overview-figure-2.png" alt="同じアプリ内でFlutterの世界とUnityの世界が分かれており、その境界に橋渡しが必要であることを示す概念図" />
+        <figcaption>同じアプリでも両者は別の世界。境界をどう橋渡しするかが速度を左右します。</figcaption>
+      </figure>
+
+      <h2>popopo-ipcが掲げる利点</h2>
+      <p>従来よく使われてきた橋渡し（MethodChannelとUnitySendMessageの組み合わせ）と比べて、popopo-ipcは次を謳っています。</p>
+      <ul>
+        <li><strong>数百倍速い：</strong>文字列を1往復させるだけの比較で、従来方式はpopopo-ipcの約200〜300倍の時間がかかると実機計測されています。</li>
+        <li><strong>メインスレッドを止めない：</strong>画面描画を担うスレッドをブロックしないので、通信中もカクつきにくい。</li>
+        <li><strong>バイナリも送れる：</strong>数値・バイト列などをそのまま渡せます。フォーマットは自由で、現在はprotobufを想定しています。</li>
+        <li><strong>戻り値と成否を受け取れる：</strong>送りっぱなしではなく、成功/失敗（ステータス）とレスポンスを必ず受け取れます。タイムアウトも指定できます。</li>
+        <li><strong>ストリームも表現できる：</strong>1つのリクエストに複数のレスポンスを返す、gRPCのサーバーストリーミングのようなモデルも可能です。</li>
+      </ul>
+
+      <h2>リポジトリの地図</h2>
+      <p>全体は4つの部品でできています。この地図を頭に置くと、コードを読むときに迷いません。</p>
+      <table>
+        <thead><tr><th>部品</th><th>言語</th><th>役割</th></tr></thead>
+        <tbody>
+          <tr><td>popopo_ipc_native</td><td>Rust</td><td>通信の土台。チャンネル・メッセージキュー・共有バッファを提供する中核。</td></tr>
+          <tr><td>popopo_ipc_dart</td><td>Dart</td><td>ネイティブを使うFlutter（クライアント）側のライブラリ。</td></tr>
+          <tr><td>PopopoIpc.Unity</td><td>C#</td><td>ネイティブを使うUnity（サーバー）側のパッケージ。</td></tr>
+          <tr><td>examples</td><td>—</td><td>従来方式とpopopo-ipcの往復速度を実機で比べるサンプル。</td></tr>
+        </tbody>
+      </table>
+
+      <figure class="editorial-diagram">
+        <img src="popopo-ipc-overview-figure-3.png" alt="popopo-ipcを構成する4つの部品（Rustネイティブ、Dartライブラリ、Unityパッケージ、サンプル）とその役割を整理した図" />
+        <figcaption>中央にRustのネイティブ層があり、DartとC#の両方がそれを共有して呼び合います。</figcaption>
+      </figure>
+
+      <h2>まとめ</h2>
+      <p>popopo-ipcは「FlutterとUnityの橋渡しを、経由レイヤーを削って速くする」ライブラリです。真ん中にRust製のネイティブライブラリがあり、DartとC#がそれを共有して直接呼び合う、というのが最大のポイント。<strong>なぜ速いのか</strong>は、この共有の仕組み（FFIと共有メモリ）と、<strong>従来方式がなぜ遅かったのか</strong>に踏み込むと見えてきます。</p>
+
+      <section class="sources">
+        <h2>Sources</h2>
+        <ul>
+          <li><a href="https://github.com/POPOPOinc/popopo-ipc">POPOPOinc/popopo-ipc（GitHub）</a></li>
+          <li><a href="https://github.com/POPOPOinc/popopo-ipc/blob/main/README.md">popopo-ipc README</a></li>
+          <li><a href="https://pub.dev/packages/flutter_embed_unity">flutter_embed_unity（pub.dev）</a></li>
+        </ul>
+      </section>
+    </article>
+  </body>
+</html>
