@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="popopo-ipcの共有バッファプール(BufferPool)とは何か、なぜ毎回のメモリ確保やGCゴミを減らせるのかを、貸し出し/返却の再利用とサイズ別プールから初心者向けに解説する技術ノート。" />
+    <meta property="og:image" content="popopo-ipc-buffer-pool-figure-1.png" />
+    <title>共有バッファプール(BufferPool)とは何か</title>
+    <link rel="stylesheet" href="../../styles/site.css" />
+  </head>
+  <body class="note">
+    <article>
+      <p class="eyebrow">Question Note / popopo-ipc</p>
+      <h1>共有バッファプール(BufferPool)とは何か</h1>
+      <p class="meta">最終更新: 2026-07-24</p>
+
+      <p>popopo-ipcは、サイズ別の<strong>バッファプール</strong>（<code>BUFFER_POOL_256</code> / <code>BUFFER_POOL_512</code>）を持ち、<code>buffer_pool.rs</code> に実装されています。「毎回メモリを確保・解放せず、使い回す」という設計は高速通信の定番ですが、モバイル開発者には馴染みが薄いところです。</p>
+
+      <figure class="editorial-diagram">
+        <img src="popopo-ipc-buffer-pool-figure-1.png" alt="プールからバッファを借りて使い、使い終わったら返却して再利用する流れを示す図" />
+        <figcaption>あらかじめ確保した領域を借りて返す。この再利用がバッファプールの本質です。</figcaption>
+      </figure>
+
+      <h2>最初に知っておきたい言葉</h2>
+      <dl>
+        <dt><strong>メモリ確保 / 解放</strong></dt><dd>使う領域をOSから借り、使い終わったら返すこと。頻繁だとコストになります。</dd>
+        <dt><strong>ガベージコレクション（GC）</strong></dt><dd>DartやC#が、使われなくなったメモリを自動で回収する仕組み。回収作業自体が負荷になります。</dd>
+        <dt><strong>プール</strong></dt><dd>あらかじめ用意した資源を、貸し出し/返却で使い回す仕組みです。</dd>
+      </dl>
+
+      <h2>バッファプールとは</h2>
+      <p><strong>バッファ</strong>はデータ（byte列）を置くメモリ領域です。<strong>バッファプール</strong>は、その領域をあらかじめ何個か確保しておき、必要になったら<strong>貸し出し</strong>、使い終わったら<strong>返却</strong>して再利用する仕組みです。図書館の本を借りて返すのと同じで、毎回“新しい本を作る”必要がありません。</p>
+
+      <h2>なぜ速いのか — 確保・解放とGCゴミを減らす</h2>
+      <p>メッセージを送るたびに新しいメモリを確保し、終わったら解放する方式は、その確保・解放そのものがコストになります。さらにDartやC#のようなGC言語では、使い捨てのメモリが増えるほど<strong>GCが働く回数が増え</strong>、その間アプリの動きが乱れがちです。プールで領域を使い回せば、確保・解放の回数と“GCのゴミ”を大きく減らせます。</p>
+
+      <figure class="editorial-diagram">
+        <img src="popopo-ipc-buffer-pool-figure-2.png" alt="毎回メモリを確保・解放する方式と、プールで領域を再利用する方式を対比した図" />
+        <figcaption>毎回作って捨てるか、借りて返すか。再利用がGCゴミと確保コストを抑えます。</figcaption>
+      </figure>
+
+      <h2>サイズ別プールと使用状況の可視化</h2>
+      <p>popopo-ipcは <code>256</code> と <code>512</code> のように<strong>サイズ別のプール</strong>を用意しています（<code>BlockSize</code>）。送るデータの大きさに合ったプールから借りることで、無駄なく再利用できます。また <code>BufferPoolStat</code> で「使用中の数」「容量」を数えられます。これはリークの検知（返し忘れの発見）や、プールの大きさを調整するチューニングに役立ちます。</p>
+
+      <figure class="editorial-diagram">
+        <img src="popopo-ipc-buffer-pool-figure-3.png" alt="256と512のサイズ別プールと、使用中数・容量を示す統計を表した図" />
+        <figcaption>サイズ別に分け、使用中と容量を数える。リーク検知とチューニングの土台です。</figcaption>
+      </figure>
+
+      <h2>まとめ</h2>
+      <p>バッファプールは「毎回作って捨てる」を「借りて返す」に変えることで、メモリ確保・解放のコストとGCゴミを抑える仕組みです。popopo-ipcはこれをサイズ別に用意し、使用状況を数えられるようにして、高速な通信を下支えしています。</p>
+
+      <section class="sources">
+        <h2>Sources</h2>
+        <ul>
+          <li><a href="https://github.com/POPOPOinc/popopo-ipc/blob/main/popopo_ipc_native/src/buffer_pool.rs">popopo_ipc_native/src/buffer_pool.rs</a></li>
+          <li><a href="https://github.com/POPOPOinc/popopo-ipc/blob/main/popopo_ipc_native/src/lib.rs">popopo_ipc_native/src/lib.rs（BUFFER_POOL_256 / 512, BufferPoolStat）</a></li>
+        </ul>
+      </section>
+    </article>
+  </body>
+</html>

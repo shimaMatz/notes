@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="Flutter⇔Unityの従来方式MethodChannel + UnitySendMessageがなぜ遅いのかを、経由レイヤーと多重の変換・文字列検索から初心者向けに解説する技術ノート。" />
+    <meta property="og:image" content="popopo-ipc-legacy-messaging-figure-1.png" />
+    <title>なぜMethodChannel + UnitySendMessageは遅いのか</title>
+    <link rel="stylesheet" href="../../styles/site.css" />
+  </head>
+  <body class="note">
+    <article>
+      <p class="eyebrow">Question Note / popopo-ipc</p>
+      <h1>なぜMethodChannel + UnitySendMessageは遅いのか</h1>
+      <p class="meta">最終更新: 2026-07-24</p>
+
+      <p>popopo-ipcの速さを理解するには、まず「従来はなぜ遅かったのか」を知るのが近道です。従来よく使われてきたのは、Flutterの <strong>MethodChannel</strong> とUnityの <strong>UnitySendMessage</strong> を組み合わせる方法でした。これはFlutter→Unity、Unity→Flutterのそれぞれに<strong>文字列を一方的に送る</strong>だけの機能で、レスポンスや成否を受け取ることはできません。</p>
+
+      <figure class="editorial-diagram">
+        <img src="popopo-ipc-legacy-messaging-figure-1.png" alt="従来方式は多くのレイヤーを経由し、popopo-ipcは直接つながることを対比した図" />
+        <figcaption>従来方式は多くのレイヤーを通り、そのたびに変換が起きます。経由の多さが遅さの正体です。</figcaption>
+      </figure>
+
+      <h2>最初に知っておきたい言葉</h2>
+      <dl>
+        <dt><strong>シリアライズ</strong></dt><dd>メモリ上のオブジェクトを、送れる形（バイト列など）へ変換すること。受け取る側は逆変換が必要で、どちらもコストがかかります。</dd>
+        <dt><strong>文字エンコーディング変換</strong></dt><dd>文字をバイトに直す方式の変換。DartはUTF-16で文字を持ち、ネイティブへ渡すときUTF-8に直すなどの変換が起きます。</dd>
+        <dt><strong>マーシャリング</strong></dt><dd>言語やプラットフォームの境界を越えてデータを渡すための整形処理です。</dd>
+        <dt><strong>ディスパッチ</strong></dt><dd>「どの関数を呼ぶか」を決めて呼び出すこと。文字列で対象を探す方式は重くなりがちです。</dd>
+      </dl>
+
+      <h2>Flutter → Unity 方向で起きていること</h2>
+      <p>Dartのメソッドから Unity のオブジェクトに届くまで、次のように何段も経由します。</p>
+      <ul>
+        <li><strong>MethodChannel</strong> でDartからiOS/Android（ネイティブ）のメソッドを呼ぶ。ここでDartオブジェクトのシリアライズと、UTF-16→UTF-8のエンコーディング変換が起きる。</li>
+        <li>AndroidからUnityのネイティブ機能を呼ぶための<strong>マーシャリング</strong>が入る。</li>
+        <li><strong>UnitySendMessage</strong> は、呼び出したいGameObject名・メソッド名・引数を<strong>すべて文字列で</strong>指定する。C#側が受け取る際に再びエンコードし直される可能性がある。</li>
+        <li>さらにUnitySendMessageは、シーンのヒエラルキー（オブジェクトの階層）を<strong>文字列で検索</strong>して対象を探し、動的にメソッドを呼ぶ。シーンが複雑になるほどこの検索が重くなる。</li>
+      </ul>
+
+      <figure class="editorial-diagram">
+        <img src="popopo-ipc-legacy-messaging-figure-2.png" alt="1回の送信でシリアライズ・エンコード変換・マーシャリング・文字列検索が積み重なる様子を示す図" />
+        <figcaption>1回の送信で、シリアライズ・変換・マーシャリング・文字列検索が何重にも積み重なります。</figcaption>
+      </figure>
+
+      <p>Unity → Flutter の逆方向も同様に、プラットフォームごとのプラグインとMethodChannelを経由するため、同種のオーバーヘッドがかかります。</p>
+
+      <h2>速度だけでなくプロトコルにも課題がある</h2>
+      <p>遅さに加えて、通信の「約束事（プロトコル）」としても不便でした。</p>
+      <ul>
+        <li><strong>戻り値やack（受領確認）がない：</strong>送った先が成功したのか失敗したのか判定できない。</li>
+        <li><strong>相手が受信できたか分からない：</strong>送信先の対象が無くても、エラーを知る方法がない（タイムアウト待ちくらい）。</li>
+        <li><strong>引数は文字列1つだけ：</strong>構造化されたデータを素直に渡せない。</li>
+      </ul>
+
+      <figure class="editorial-diagram">
+        <img src="popopo-ipc-legacy-messaging-figure-3.png" alt="従来方式のプロトコル上の3つの制約（戻り値なし・成否不明・引数は文字列1つ）を示す図" />
+        <figcaption>戻り値がなく成否も判定できない。プロトコルとしても表現力が乏しいのが従来方式です。</figcaption>
+      </figure>
+
+      <h2>だからpopopo-ipcは「経由を削る」</h2>
+      <p>popopo-ipcは、この積み重なった経由レイヤーそのものを取り除きます。文字列検索も多重のシリアライズもやめ、ネイティブメモリを共有して関数ポインタで直接呼び合う設計にしました。その仕組みは「FFIと共有メモリ」のノートで掘り下げます。</p>
+
+      <section class="sources">
+        <h2>Sources</h2>
+        <ul>
+          <li><a href="https://github.com/POPOPOinc/popopo-ipc/blob/main/README.md">popopo-ipc README（従来方式の仕組みと課題）</a></li>
+          <li><a href="https://api.flutter.dev/flutter/services/MethodChannel-class.html">Flutter MethodChannel（公式ドキュメント）</a></li>
+        </ul>
+      </section>
+    </article>
+  </body>
+</html>

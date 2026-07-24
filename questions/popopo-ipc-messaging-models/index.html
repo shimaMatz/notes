@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="popopo-ipcのrequest/replyとserver streamingという2つの通信モデルを、gRPC風のサーバー/クライアント像とAPIの使い方から初心者向けに解説する技術ノート。" />
+    <meta property="og:image" content="popopo-ipc-messaging-models-figure-1.png" />
+    <title>request/replyとserver streaming：popopo-ipcの通信モデル</title>
+    <link rel="stylesheet" href="../../styles/site.css" />
+  </head>
+  <body class="note">
+    <article>
+      <p class="eyebrow">Question Note / popopo-ipc</p>
+      <h1>request/replyとserver streaming：popopo-ipcの通信モデル</h1>
+      <p class="meta">最終更新: 2026-07-24</p>
+
+      <p>popopo-ipcは単なる一方向送信ではなく、gRPCのような<strong>「リクエスト/レスポンス」</strong>と<strong>「サーバーストリーミング（1リクエストに複数レスポンス）」</strong>の2つの通信モデルを表現できます。APIの使い方を通じて、この2モデルを理解します。</p>
+
+      <figure class="editorial-diagram">
+        <img src="popopo-ipc-messaging-models-figure-1.png" alt="1つのリクエストに対しステータスとレスポンスが1つ返るrequest/replyモデルを示す図" />
+        <figcaption>1リクエストに1レスポンス。成否ステータスとデータを必ず受け取れます。</figcaption>
+      </figure>
+
+      <h2>最初に知っておきたい言葉</h2>
+      <dl>
+        <dt><strong>リクエスト / レスポンス</strong></dt><dd>依頼を送り、その返事を受け取る往復のことです。</dd>
+        <dt><strong>ステータスコード</strong></dt><dd>処理の成否を表す数値。HTTPの200/404のようなものです。</dd>
+        <dt><strong>ストリーミング</strong></dt><dd>1回の依頼に対して、返事が複数回に分けて届くことです。</dd>
+        <dt><strong>methodId</strong></dt><dd>「どの処理を呼ぶか」を表す番号。送信側と受信側で事前に合意します。</dd>
+      </dl>
+
+      <h2>モデル1：request/reply（リクエスト/レスポンス）</h2>
+      <p>Dart側は <code>channel.sendRequest(methodId, payload, timeout: ...)</code> でリクエストを送り、返ってきた <code>response.status</code>（成否）と <code>response.payload</code>（データ）を受け取ります。Unity側は <code>ServerConnection.Listen</code> で待ち受け、<code>request.MethodId</code> で処理を分岐し、<code>TrySetResult(...)</code> で成否とデータを返します。</p>
+      <p>ポイントは、<strong>ボディとは別にステータスコードを受け取れる</strong>ことと、<strong>タイムアウトを指定できる</strong>ことです。相手が結果を返さなくても、タイムアウトによってリーク（待ちっぱなし）を防げます。</p>
+
+      <h2>モデル2：server streaming（1リクエストに複数レスポンス）</h2>
+      <p>Dart側は <code>channel.requestStream(methodId, payload, (res) { ...; return true; })</code> でストリームを開きます。コールバックが <code>true</code> を返す限り受信を続け、<code>false</code> を返すと止まります。1つのリクエストに対してUnity側が複数回レスポンスを返せるので、<strong>Unity→Flutter方向のイベント配信</strong>（値の更新通知など）に向いています。gRPCのserver streamingとよく似たモデルです。</p>
+
+      <figure class="editorial-diagram">
+        <img src="popopo-ipc-messaging-models-figure-2.png" alt="1つのリクエストに対してレスポンスが複数回届くserver streamingモデルを示す図" />
+        <figcaption>1リクエストに複数レスポンス。true を返す間だけ受信を続けます。</figcaption>
+      </figure>
+
+      <h2>methodIdの事前合意とpayloadの破棄責任</h2>
+      <p>DartとUnityは、<code>methodId</code> の意味を<strong>あらかじめ合意</strong>しておきます（0番は何、1番は何、という取り決め＝プロトコル設計）。また、ネイティブメモリを使うため<strong>破棄の責任</strong>が明確です。Dart側はレスポンスを <code>response.dispose()</code> で破棄し（Finalizableも実装済み）、Unity側は受信コールバックを抜けるとリクエストpayloadが自動破棄されます。非同期に後で処理する場合は、コールバック内で<strong>コピーを取る</strong>必要があります。</p>
+
+      <figure class="editorial-diagram">
+        <img src="popopo-ipc-messaging-models-figure-3.png" alt="methodIdをDartとUnityが事前に合意し、payloadの破棄責任が両側にあることを示す図" />
+        <figcaption>methodIdは事前合意。payloadは各側が責任を持って破棄します。</figcaption>
+      </figure>
+
+      <h2>まとめ</h2>
+      <p>popopo-ipcは、成否とデータを1往復で受け取る<strong>request/reply</strong>と、1リクエストに複数レスポンスを返す<strong>server streaming</strong>の2モデルを、同じ土台の上で提供します。<code>methodId</code> の合意とpayloadの破棄責任を押さえれば、gRPCのようなサーバー/クライアント設計をFlutter⇔Unity間に持ち込めます。</p>
+
+      <section class="sources">
+        <h2>Sources</h2>
+        <ul>
+          <li><a href="https://github.com/POPOPOinc/popopo-ipc/blob/main/README.md">popopo-ipc README（使い方: Dart側 / Unity側）</a></li>
+          <li><a href="https://github.com/POPOPOinc/popopo-ipc/blob/main/popopo_ipc_dart/lib/src/client_connection.dart">popopo_ipc_dart/lib/src/client_connection.dart</a></li>
+        </ul>
+      </section>
+    </article>
+  </body>
+</html>

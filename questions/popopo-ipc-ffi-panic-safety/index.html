@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="RustのFFI境界でpanicを外へ漏らしてはいけない理由を、catch_unwindによる握りつぶしとpanic=unwindの維持から初心者向けに解説する技術ノート。" />
+    <meta property="og:image" content="popopo-ipc-ffi-panic-safety-figure-1.png" />
+    <title>FFI境界でpanicを漏らしてはいけない理由</title>
+    <link rel="stylesheet" href="../../styles/site.css" />
+  </head>
+  <body class="note">
+    <article>
+      <p class="eyebrow">Question Note / popopo-ipc</p>
+      <h1>FFI境界でpanicを漏らしてはいけない理由</h1>
+      <p class="meta">最終更新: 2026-07-24</p>
+
+      <p>popopo-ipcの <code>lib.rs</code> 冒頭には、重要な注意コメントがあります。「<code>pub extern "C"</code> 関数はすべてFFI境界。panicを境界の外へunwindさせてはならない」。この“境界での作法”はFFI実装の肝であり、初心者が最も驚くところです。</p>
+
+      <figure class="editorial-diagram">
+        <img src="popopo-ipc-ffi-panic-safety-figure-1.png" alt="FFI境界の内側でpanicを閉じ込め、外にはエラー値だけを返すことを示す図" />
+        <figcaption>panicは境界の内側で閉じ込め、外にはエラー値だけを返すのが鉄則です。</figcaption>
+      </figure>
+
+      <h2>最初に知っておきたい言葉</h2>
+      <dl>
+        <dt><strong>panic</strong></dt><dd>Rustで「これ以上続行できない」異常時に発生する、プログラムを巻き戻す仕組みです。</dd>
+        <dt><strong>unwind（巻き戻し）</strong></dt><dd>panic時に関数呼び出しを逆順にたどって後始末しながら戻る動きです。</dd>
+        <dt><strong>abort</strong></dt><dd>後始末せずプロセスを即終了すること。アプリごと落ちます。</dd>
+        <dt><strong>FFI境界</strong></dt><dd>Rustと、それを呼ぶ別言語（C#/Dart）との境目です。</dd>
+      </dl>
+
+      <h2>panicは「例外」に近いが、境界を越えてはいけない</h2>
+      <p>Rustの <code>panic</code> は、想定外の異常時に発生します。通常の失敗は <code>Result</code> で表しますが、panicはそれとは別の“巻き戻し”の仕組みです。問題は、この巻き戻しが<strong>Rustの外（C#やDart）まで漏れると危険</strong>なことです。C#やDartのランタイムはRustのunwindを理解できず、<strong>アプリ全体が即終了（abort）したり、未定義動作を起こしたり</strong>します。Rust 1.81以降ではFFI境界を越えるpanicは即abortと定められています。</p>
+
+      <figure class="editorial-diagram">
+        <img src="popopo-ipc-ffi-panic-safety-figure-2.png" alt="panic=unwindとpanic=abortの違い。abortだとホストアプリごと即終了することを示す図" />
+        <figcaption>abortにするとpanic時にホストアプリごと即終了。だからunwindを維持します。</figcaption>
+      </figure>
+
+      <h2>だからcatch_unwindで“握りつぶす”</h2>
+      <p>popopo-ipcは、各 <code>extern "C"</code> 関数の中身を <code>catch_unwind</code> で包みます。これは「内側でpanicが起きても、境界の手前で受け止めてエラー値に変える」仕組みです。panicが起きたら外へは漏らさず、<code>POPOPO_IPC_ERR</code>（-1）などの<strong>数値のエラー</strong>を返します。呼び出し側（C#/Dart）は、その戻り値を見て失敗を判断できます。ホストアプリを巻き込みません。</p>
+      <p>また、ロックが <strong>poison</strong>（別スレッドがロック中にpanicして壊れた状態）になっても、popopo-ipcはpanicせずに回復して処理を続けます。</p>
+
+      <h2>Cargo.tomlでpanic=unwindを“あえて”維持する</h2>
+      <p>高速化のためにリリースビルドで <code>panic = "abort"</code> にする構成はよくあります。しかしpopopo-ipcは、コメントで理由を明記した上で <strong>unwind（デフォルト）のまま</strong>にしています。abortにすると <code>catch_unwind</code> でpanicを受け止められず、境界で握りつぶす設計そのものが成り立たなくなるからです。</p>
+
+      <figure class="editorial-diagram">
+        <img src="popopo-ipc-ffi-panic-safety-figure-3.png" alt="catch_unwindがpanicを受け止め、外にはエラー値-1を返す流れを示す図" />
+        <figcaption>catch_unwindがpanicを受け止め、外へは数値のエラーだけを返します。</figcaption>
+      </figure>
+
+      <h2>まとめ</h2>
+      <p>FFIライブラリでは、<strong>自分の言語の例外・panicを相手の言語へ漏らさない</strong>ことが安全性の要です。popopo-ipcは「panicはcatch_unwindで境界の内側に閉じ込め、外にはエラー値を返す」「そのためにpanic=unwindを維持する」という一貫した方針でこれを実現しています。</p>
+
+      <section class="sources">
+        <h2>Sources</h2>
+        <ul>
+          <li><a href="https://github.com/POPOPOinc/popopo-ipc/blob/main/popopo_ipc_native/src/lib.rs">popopo_ipc_native/src/lib.rs（冒頭のNOTEとcatch_unwind群）</a></li>
+          <li><a href="https://github.com/POPOPOinc/popopo-ipc/blob/main/popopo_ipc_native/Cargo.toml">popopo_ipc_native/Cargo.toml（panic = "unwind"）</a></li>
+          <li><a href="https://doc.rust-lang.org/std/panic/fn.catch_unwind.html">std::panic::catch_unwind（Rust公式）</a></li>
+        </ul>
+      </section>
+    </article>
+  </body>
+</html>

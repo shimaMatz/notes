@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="popopo-ipcの心臓部であるFFI・関数ポインタの交換・共有メモリバッファを、なぜ従来方式の数百倍速いのかという観点から初心者向けに解説する技術ノート。" />
+    <meta property="og:image" content="popopo-ipc-ffi-shared-memory-figure-1.png" />
+    <title>FFIとは何か：関数ポインタ交換と共有メモリでなぜ速くなるのか</title>
+    <link rel="stylesheet" href="../../styles/site.css" />
+  </head>
+  <body class="note">
+    <article>
+      <p class="eyebrow">Question Note / popopo-ipc</p>
+      <h1>FFIとは何か：関数ポインタ交換と共有メモリでなぜ速くなるのか</h1>
+      <p class="meta">最終更新: 2026-07-24</p>
+
+      <p>popopo-ipcの速さの核心は、<strong>「関数ポインタの交換」</strong>と<strong>「ネイティブメモリ上の共有バッファ」</strong>の2つです。ここが分かれば、このライブラリの理解は8割方できたと言えます。モバイル開発では馴染みの薄いFFIという土台から順に見ていきます。</p>
+
+      <figure class="editorial-diagram">
+        <img src="popopo-ipc-ffi-shared-memory-figure-1.png" alt="DartとC#が関数ポインタを交換し、共有バッファを介してデータを受け渡すpopopo-ipcの心臓部を示す図" />
+        <figcaption>①互いのレスポンス関数ポインタを登録し、②共有バッファでデータを渡す。これが心臓部です。</figcaption>
+      </figure>
+
+      <h2>最初に知っておきたい言葉</h2>
+      <dl>
+        <dt><strong>FFI（Foreign Function Interface）</strong></dt><dd>ある言語から、別の言語で書かれた関数を直接呼ぶ仕組みです。</dd>
+        <dt><strong>C ABI</strong></dt><dd>コンパイル済みバイナリ同士の「関数の呼び方」の共通ルール。多くの言語がここを共通語にします。</dd>
+        <dt><strong>ポインタ</strong></dt><dd>データや関数が「メモリのどの番地にあるか」を指す住所のような値です。</dd>
+        <dt><strong>バッファ</strong></dt><dd>データ（byte列）を置いておくメモリ領域です。</dd>
+      </dl>
+
+      <h2>FFIとは</h2>
+      <p>FFIとは、ある言語から<strong>別の言語で書かれた関数を直接呼ぶ</strong>ための仕組みです。DartにもC#にもFFIがあり、両者とも「C言語のルール（C ABI）に沿ったネイティブ関数」を呼べます。popopo-ipcのネイティブ層はRustで書かれていますが、C ABIに合わせて公開されているので、DartからもC#からも同じライブラリを呼べるわけです。</p>
+      <p><code>dlopen</code> は、共有ライブラリ（<code>.so</code> / <code>.dylib</code> など、コンパイル済みの部品）を実行時に読み込むOSの機能です。Flutter側もUnity側も同じネイティブライブラリを読み込むことで、<strong>同じコード・同じメモリ空間</strong>を土台として共有できます。</p>
+
+      <h2>① 関数ポインタの交換 — なぜ文字列指定より速いのか</h2>
+      <p><strong>関数ポインタ</strong>とは、「この関数はメモリのこの番地にある」という住所そのものです。popopo-ipcでは、Dart側が「レスポンスを受け取ったらこの関数を呼んでね」とネイティブ層に関数ポインタを<strong>登録</strong>しておきます。相手はその番地を<strong>直接ジャンプして呼ぶ</strong>だけです。</p>
+      <p>従来のUnitySendMessageは、呼びたい相手を「GameObject名・メソッド名」という<strong>文字列</strong>で指定し、シーンの中を検索して見つけてから呼んでいました。名前で人を探して呼び出すのに対し、関数ポインタは「相手の住所を最初から知っている」ので、探す手間がまるごと消えます。</p>
+
+      <figure class="editorial-diagram">
+        <img src="popopo-ipc-ffi-shared-memory-figure-2.png" alt="文字列で相手を検索する従来方式と、関数ポインタで住所を直接呼ぶpopopo-ipcを対比した図" />
+        <figcaption>名前で探すか、住所を知っているか。関数ポインタは相手を探す手間を消します。</figcaption>
+      </figure>
+
+      <h2>② 共有バッファ — なぜコピーとシリアライズが減るのか</h2>
+      <p>popopo-ipcは、ネイティブメモリ上に確保したバッファをDartとC#の<strong>両方から見える形</strong>にします。Dartがpayloadを書き込むと、C#は<strong>同じ番地をそのまま読む</strong>だけ。データを一度コピーして相手に渡し直す、という工程が要りません。</p>
+      <p>従来方式では、送るたびにオブジェクトをシリアライズし、文字コードを変換し、境界でマーシャリングし…と何度も形を変えていました。共有バッファなら「同じ場所を見る」だけなので、その変換とコピーの大半が消えます。中身のフォーマットは自由（数値・バイト列・ポインタなど）で、popopo-ipcはprotobufを想定しています。</p>
+
+      <figure class="editorial-diagram">
+        <img src="popopo-ipc-ffi-shared-memory-figure-3.png" alt="ネイティブメモリ上の1つの共有バッファをDartが書きC#が同じ番地を読む、コピー不要の様子を示す図" />
+        <figcaption>同じメモリを両者が見るだけ。コピーとシリアライズの大半が消えます。</figcaption>
+      </figure>
+
+      <h2>だから約200〜300倍の差が出る</h2>
+      <p>従来方式の遅さは、主に「経由するレイヤーの多さ」と「そのたびの変換・検索」から生まれていました。popopo-ipcは、</p>
+      <ul>
+        <li>相手を文字列で探さず、関数ポインタで直接呼ぶ（＝ディスパッチが軽い）</li>
+        <li>データをコピーせず、共有メモリを見るだけ（＝シリアライズと転送コストが激減）</li>
+        <li>プラットフォームチャンネルを経由しない（＝スレッドをまたぐ待ちが減る）</li>
+      </ul>
+      <p>という形で経由と変換を削り込みます。文字列を1往復させるだけの比較で従来方式が約200〜300倍の時間を要したという実機計測は、この積み重ねの差です。</p>
+
+      <section class="sources">
+        <h2>Sources</h2>
+        <ul>
+          <li><a href="https://github.com/POPOPOinc/popopo-ipc/blob/main/README.md">popopo-ipc README（popopo-ipc の仕組み）</a></li>
+          <li><a href="https://github.com/POPOPOinc/popopo-ipc/blob/main/popopo_ipc_native/src/lib.rs">popopo_ipc_native/src/lib.rs</a></li>
+          <li><a href="https://dart.dev/interop/c-interop">Dart C interop（dart:ffi）</a></li>
+        </ul>
+      </section>
+    </article>
+  </body>
+</html>

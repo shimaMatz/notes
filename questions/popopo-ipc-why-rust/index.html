@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="popopo-ipcのネイティブ層がなぜRustで書かれているのかを、クロスビルドのしやすさ・所有権による安全性・cdylib/staticlibの意味から初心者向けに解説する技術ノート。" />
+    <meta property="og:image" content="popopo-ipc-why-rust-figure-1.png" />
+    <title>popopo-ipcのネイティブ層はなぜRustなのか</title>
+    <link rel="stylesheet" href="../../styles/site.css" />
+  </head>
+  <body class="note">
+    <article>
+      <p class="eyebrow">Question Note / popopo-ipc</p>
+      <h1>popopo-ipcのネイティブ層はなぜRustなのか</h1>
+      <p class="meta">最終更新: 2026-07-24</p>
+
+      <p>popopo-ipcの中核（チャンネル・メッセージキュー・共有バッファ）は、C++でもGoでもなく<strong>Rust</strong>で書かれています。READMEは理由として「iOS/Androidのクロスビルドが容易」「排他制御プリミティブのコンパイラチェックが強く、unsafe以外の安全性を高めやすい」を挙げています。この設計判断を初心者向けに読み解きます。</p>
+
+      <figure class="editorial-diagram">
+        <img src="popopo-ipc-why-rust-figure-1.png" alt="1つのRustソースからiOS向けとAndroid向けのネイティブバイナリを生成するクロスビルドの流れを示す図" />
+        <figcaption>1つのRustソースから各プラットフォーム向けのバイナリを作れるのが大きな利点です。</figcaption>
+      </figure>
+
+      <h2>最初に知っておきたい言葉</h2>
+      <dl>
+        <dt><strong>コンパイル</strong></dt><dd>人が書いたコードを、機械が実行できる形（バイナリ）へ翻訳することです。</dd>
+        <dt><strong>クロスビルド</strong></dt><dd>今使っているPCとは別の環境（iOS/Androidなど）向けのバイナリを作ることです。</dd>
+        <dt><strong>共有ライブラリ / 静的ライブラリ</strong></dt><dd>他のプログラムから使える部品。実行時に読み込むのが共有、組み込むのが静的です。</dd>
+        <dt><strong>所有権・借用</strong></dt><dd>「このデータを今どこが使ってよいか」をRustがコンパイル時に検査する仕組みです。</dd>
+      </dl>
+
+      <h2>理由1：クロスビルドが容易</h2>
+      <p>スマホアプリのネイティブ部分は、iOS向けとAndroid向けの両方のバイナリが必要です。Rustはツールチェーンが充実しており、<strong>1つのソースから各プラットフォーム向けのバイナリを比較的簡単に作れます</strong>。popopo-ipcでは <code>make</code> を実行すると各プラットフォーム向けにビルドされ、Unityのプラグインフォルダへ配置されます（ビルド済みバイナリも同梱）。</p>
+
+      <h2>理由2：C ABIで各言語から呼べる（cdylib / staticlib）</h2>
+      <p><code>Cargo.toml</code> には <code>crate-type = ["cdylib", "staticlib"]</code> とあります。これは「<strong>C言語から使える共有ライブラリと静的ライブラリを吐き出す</strong>」という指定です。C ABIに合わせて公開することで、DartのFFIからもC#のFFIからも同じ関数を呼べます。さらにビルド時に <a href="https://github.com/Cysharp/csbindgen">csbindgen</a> でC#バインディング（<code>NativeMethods.g.cs</code>）を自動生成しています。</p>
+
+      <figure class="editorial-diagram">
+        <img src="popopo-ipc-why-rust-figure-2.png" alt="RustのcdylibがC ABIを介してDartとC#の両方から呼ばれることを示す図" />
+        <figcaption>C ABIで公開するから、DartとC#という別言語が同じネイティブ関数を呼べます。</figcaption>
+      </figure>
+
+      <h2>理由3：安全性をコンパイラが検査する</h2>
+      <p>ネイティブ層は複数スレッドから同時に触られます。Rustは<strong>所有権と借用のチェック</strong>により、「同じデータを不正に同時変更する」ような競合の多くを<strong>コンパイル時に</strong>弾きます。避けられない危険な操作は <code>unsafe</code> ブロックに閉じ込められるので、危険箇所が一目で分かり、それ以外の安全性を高く保てます。並行処理には <code>crossbeam-channel</code> / <code>crossbeam-queue</code> といった実績あるライブラリを使い、スレッド間のデータ受け渡しを安全に行っています。</p>
+
+      <figure class="editorial-diagram">
+        <img src="popopo-ipc-why-rust-figure-3.png" alt="Rustが安全なコードと危険な操作を区別し、unsafe箇所を小さく囲い込むことを示す図" />
+        <figcaption>危険な操作はunsafeに封じ込め、それ以外はコンパイラが安全性を保証します。</figcaption>
+      </figure>
+
+      <h2>まとめ</h2>
+      <p>Rustが選ばれたのは、<strong>クロスビルドのしやすさ</strong>・<strong>C ABIで多言語から呼べること</strong>・<strong>コンパイラによる安全性チェック</strong>という、FFIライブラリの土台にちょうど噛み合う3点が理由です。次は、その安全性の話の延長にある「FFI境界でpanicを漏らさない作法」を見ると理解が深まります。</p>
+
+      <section class="sources">
+        <h2>Sources</h2>
+        <ul>
+          <li><a href="https://github.com/POPOPOinc/popopo-ipc/blob/main/popopo_ipc_native/Cargo.toml">popopo_ipc_native/Cargo.toml</a></li>
+          <li><a href="https://github.com/POPOPOinc/popopo-ipc/blob/main/README.md">popopo-ipc README（popopo_ipc_native の説明）</a></li>
+          <li><a href="https://github.com/Cysharp/csbindgen">csbindgen（C#バインディング生成）</a></li>
+        </ul>
+      </section>
+    </article>
+  </body>
+</html>
