@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="description" content="popopo-ipcのUnity C#サーバーとworker threadでの処理方法を解説します。" />
+<meta property="og:image" content="popopo-ipc-unity-server-figure-1.png" />
+<title>Unity C#サーバー入門：popopo-ipcのリクエストを安全に処理する</title><link rel="stylesheet" href="../../styles/site.css" /></head>
+<body class="note"><article><p class="eyebrow">Kickoff Note / popopo-ipc 06</p>
+<h1>Unity C#サーバー入門：popopo-ipcのリクエストを安全に処理する</h1><p class="meta">最終更新: 2026-07-24</p>
+<p>Unity側は<code>ServerConnection.Listen</code>でchannelを開き、method IDに応じて処理します。受信callbackはUnityメインスレッドではなく専用worker threadで実行されます。</p>
+<figure class="editorial-diagram"><img src="popopo-ipc-unity-server-figure-1.png" alt="Unity C#サーバーがworker threadで要求を処理する図" /><figcaption>ServerConnectionは専用worker threadで要求を受け、結果を返します。</figcaption></figure>
+<h2>基本のhandler</h2><p>requestからmethod ID、request ID、payloadを受け取り、処理後に<code>TrySetResult</code>でstatusとresponse payloadを返します。method IDは文字列検索ではなく整数契約なので、双方で同じ定義を共有する必要があります。</p>
+<h2>Unity APIとの境界</h2><p>GameObject、Transform、Rendererなど多くのUnity APIはメインスレッド前提です。worker threadで受信したあと、必要な処理だけmain thread dispatcherへ渡し、完了後にresponseを返す設計が必要です。</p>
+<figure class="editorial-diagram"><img src="popopo-ipc-unity-server-figure-2.png" alt="worker threadとUnity main threadの役割分担図" /><figcaption>Unity APIが必要な部分だけをmain threadへ明示的に渡します。</figcaption></figure>
+<h2>payloadの寿命</h2><p>同期callbackを抜けるとrequest payloadは自動解放されます。非同期処理へ持ち越す場合は、その場で管理対象メモリへコピーします。pointerやSpanをそのまま保存するとuse-after-freeになります。</p>
+<h2>停止と再開</h2><p><code>Dispose</code>でserver resourceを解放できます。Dartが接続を維持したままでも、同じchannel IDでListenし直して継続できる設計です。アプリのpause、scene変更、Unity再初期化との対応表を決めます。</p>
+<figure class="editorial-diagram"><img src="popopo-ipc-unity-server-figure-3.png" alt="受信payloadを非同期処理前にコピーする寿命管理図" /><figcaption>callbackを越えて利用するデータは、有効な間にコピーします。</figcaption></figure>
+<h2>Unity側の実装ルール</h2><ul><li>workerで完結する計算とmain thread作業を分ける</li><li>async化するrequest payloadは必ずcopy</li><li>未知のmethod IDには明確なstatusを返す</li><li>handler例外をresponse errorへ変換する</li></ul>
+<section class="sources"><h2>Sources</h2><ul><li><a href="https://github.com/POPOPOinc/popopo-ipc/tree/main/PopopoIpc.Unity">PopopoIpc.Unity</a></li><li><a href="https://docs.unity3d.com/Manual/overview-of-dot-net-in-unity.html">Unity .NET overview</a></li><li><a href="https://learn.microsoft.com/dotnet/api/system.span-1">System.Span</a></li></ul></section>
+</article></body></html>

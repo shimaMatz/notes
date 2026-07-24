@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="description" content="popopo-ipcの通信アーキテクチャと従来方式との差を解説します。" />
+<meta property="og:image" content="popopo-ipc-architecture-figure-1.png" />
+<title>popopo-ipcのアーキテクチャ：短い通信経路を設計する</title><link rel="stylesheet" href="../../styles/site.css" /></head>
+<body class="note"><article><p class="eyebrow">Kickoff Note / popopo-ipc 03</p>
+<h1>popopo-ipcのアーキテクチャ：短い通信経路を設計する</h1><p class="meta">最終更新: 2026-07-24</p>
+<p>性能差は言語の速さだけではなく、FlutterからUnityへ届くまでに通る境界の数で生まれます。popopo-ipcはプラットフォームチャンネルとUnitySendMessageを通らず、両ランタイムが同じネイティブコアを呼びます。</p>
+<figure class="editorial-diagram"><img src="popopo-ipc-architecture-figure-1.png" alt="従来方式とpopopo-ipcの通信経路を比較する図" /><figcaption>popopo-ipcはプラットフォーム中継を省き、同じネイティブコアへ接続します。</figcaption></figure>
+<h2>準備段階</h2><p>Unity側がchannel IDを指定してListenし、Rust側にrequest queueを用意します。Dart側は同じchannel IDへ接続し、レスポンスを受ける関数ポインタを登録します。Listenより先にDartが接続すると失敗するため、<code>connectWithRetry</code>も用意されています。</p>
+<h2>リクエストの流れ</h2><ol><li>Dartがrequest IDとmethod IDを採番</li><li>payloadをネイティブbufferへ書く</li><li>Rustのbounded queueへrequestを入れる</li><li>Unityのworker threadが取り出す</li><li>C# handlerが処理しresponseを返す</li><li>登録済みcallbackでDartへ戻る</li></ol>
+<figure class="editorial-diagram"><img src="popopo-ipc-architecture-figure-2.png" alt="DartからUnityへ要求し応答が戻るラウンドトリップ図" /><figcaption>request IDが送信と応答を結び、非同期の1往復を管理します。</figcaption></figure>
+<h2>共有されるもの・されないもの</h2><p>同じプロセスのネイティブメモリを利用しますが、DartオブジェクトやC#オブジェクトをそのまま共有するわけではありません。ABIで表現できる整数、pointer、lengthへ落とし、payloadの意味は両者のプロトコルで決めます。</p>
+<h2>設計上の重要点</h2><ul><li>channel IDは機能領域ごとに固定する</li><li>method IDはコード生成可能な契約にする</li><li>UI threadへ戻す処理を明示する</li><li>接続・切断をアプリライフサイクルと合わせる</li></ul>
+<figure class="editorial-diagram"><img src="popopo-ipc-architecture-figure-3.png" alt="同一プロセス内というpopopo-ipcの適用境界を示す図" /><figcaption>別端末やネットワークではなく、同一アプリ内の通信に用途を絞ります。</figcaption></figure>
+<h2>アーキテクチャ判断</h2><p>高頻度・低遅延の端末内通信には適します。一方、別プロセス、別端末、ネットワーク越しの通信は対象外です。用途の境界を守ることが、シンプルさを保つ条件です。</p>
+<section class="sources"><h2>Sources</h2><ul><li><a href="https://github.com/POPOPOinc/popopo-ipc">popopo-ipc README and source</a></li><li><a href="https://api.dart.dev/dart-ffi/">dart:ffi</a></li><li><a href="https://doc.rust-lang.org/std/sync/struct.OnceLock.html">Rust OnceLock</a></li></ul></section>
+</article></body></html>

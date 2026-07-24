@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="description" content="popopo-ipcのRust、Dart FFI、C#、Unityからなる技術スタックを整理します。" />
+<meta property="og:image" content="popopo-ipc-tech-stack-figure-1.png" />
+<title>popopo-ipcの技術スタック：Rust・Dart FFI・C#の役割</title><link rel="stylesheet" href="../../styles/site.css" /></head>
+<body class="note"><article><p class="eyebrow">Kickoff Note / popopo-ipc 02</p>
+<h1>popopo-ipcの技術スタック：Rust・Dart FFI・C#の役割</h1><p class="meta">最終更新: 2026-07-24</p>
+<p>popopo-ipcは1つの言語で完結しません。Flutter側のDart、Unity側のC#、両者が共有するRustネイティブライブラリ、C ABIが協調します。役割を分けて読むと、変更の影響範囲が見えます。</p>
+<figure class="editorial-diagram"><img src="popopo-ipc-tech-stack-figure-1.png" alt="Dart、C ABI、Rust、C# Unityからなる技術スタック図" /><figcaption>4つの層で責務を分けながら、共通のC ABIで接続します。</figcaption></figure>
+<h2>4つの層</h2><table><thead><tr><th>層</th><th>技術</th><th>役割</th></tr></thead><tbody><tr><td>Flutter client</td><td>Dart / dart:ffi</td><td>接続、送信、Future、Stream、timeout</td></tr><tr><td>Native core</td><td>Rust</td><td>channel、queue、buffer、callback</td></tr><tr><td>ABI</td><td>C ABI</td><td>共通の関数・構造体境界</td></tr><tr><td>Unity server</td><td>C# / Unity</td><td>request処理とresponse返却</td></tr></tbody></table>
+<h2>Rustを選ぶ理由</h2><p>iOSとAndroidへクロスビルドしやすく、所有権と型で並行処理のミスを減らせます。FFI境界はunsafeですが、危険な範囲をネイティブ層へ集約できます。</p>
+<figure class="editorial-diagram"><img src="popopo-ipc-tech-stack-figure-2.png" alt="Rustネイティブコアを中心とした選定理由の概念図" /><figcaption>クロスビルドと並行処理の安全性をRust層へ集約します。</figcaption></figure>
+<h2>リポジトリの読み順</h2><ol><li><code>README.md</code>で通信モデルをつかむ</li><li><code>popopo_ipc_dart</code>で公開APIを読む</li><li><code>PopopoIpc.Unity</code>でサーバー側を読む</li><li><code>popopo_ipc_native</code>でqueueとmemoryを追う</li><li><code>examples</code>で統合手順を確認する</li></ol>
+<h2>コード生成と成果物</h2><p>Rustの公開関数から<code>csbindgen</code>でC#バインディングを生成します。Rust crateは<code>cdylib</code>と<code>staticlib</code>を出力し、Androidでは共有ライブラリ、iOSではアプリへリンクされたシンボルをDartが読み込みます。</p>
+<figure class="editorial-diagram"><img src="popopo-ipc-tech-stack-figure-3.png" alt="popopo-ipcリポジトリを理解するためのコード読解順序" /><figcaption>公開APIからネイティブ実装へ内側に向かって読むと理解しやすくなります。</figcaption></figure>
+<h2>最初の開発分担</h2><p>プロトコル設計、Dart API、Unity handler、Rust ABIを別々に変更すると不整合が起きます。method IDとpayload schemaを先に合意し、1機能を縦に通す担当の置き方が向いています。</p>
+<section class="sources"><h2>Sources</h2><ul><li><a href="https://github.com/POPOPOinc/popopo-ipc">popopo-ipc repository</a></li><li><a href="https://doc.rust-lang.org/nomicon/ffi.html">Rust Nomicon: FFI</a></li><li><a href="https://dart.dev/interop/c-interop">Dart: C interop</a></li><li><a href="https://github.com/Cysharp/csbindgen">csbindgen</a></li></ul></section>
+</article></body></html>

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="description" content="popopo-ipcのDart FFIクライアント、Future、isolate、Finalizerを解説します。" />
+<meta property="og:image" content="popopo-ipc-dart-ffi-client-figure-1.png" />
+<title>Dart FFIクライアント入門：Flutterからpopopo-ipcを使う</title><link rel="stylesheet" href="../../styles/site.css" /></head>
+<body class="note"><article><p class="eyebrow">Kickoff Note / popopo-ipc 05</p>
+<h1>Dart FFIクライアント入門：Flutterからpopopo-ipcを使う</h1><p class="meta">最終更新: 2026-07-24</p>
+<p><code>popopo_ipc_dart</code>は、生のC関数をFlutterで扱いやすいFutureとcallbackへ変換します。接続、request ID管理、timeout、response handler、native memoryの解放が主な責務です。</p>
+<figure class="editorial-diagram"><img src="popopo-ipc-dart-ffi-client-figure-1.png" alt="Dart ClientConnectionが非同期処理を管理する構造図" /><figcaption>Dartクライアントは生のC callbackをFutureとStreamへ変換します。</figcaption></figure>
+<h2>プラットフォームごとの読み込み</h2><p>Androidは<code>DynamicLibrary.open('libpopopo_ipc_native.so')</code>、iOSとWindowsは<code>DynamicLibrary.process()</code>を使います。現在の実装はそれ以外のOSをunsupportedとします。</p>
+<h2>Futureへ変換する仕組み</h2><p><code>sendRequest</code>はrequest IDごとにCompleterをMapへ保存します。native callbackが同じrequest IDを返すとFutureをcompleteし、handlerを削除します。timeoutでもMapから削除し、待ち続ける処理を残しません。</p>
+<figure class="editorial-diagram"><img src="popopo-ipc-dart-ffi-client-figure-2.png" alt="request IDとCompleterによるFuture完了の流れ" /><figcaption>送信時のrequest IDとcallbackのIDを照合してFutureを完了します。</figcaption></figure>
+<h2>isolateの制約</h2><p>接続時に作った<code>NativeCallable.listener</code>は、そのisolateへcallbackを届けます。Pointerはisolate間で自由に送れないため、ClientConnectionを作ったisolateと同じisolateから送信するよう検査します。</p>
+<h2>disposeとFinalizer</h2><p>response payloadは利用者が<code>dispose()</code>します。忘れた場合に備えてFinalizerもありますが、回収時期は保証されないため、明示解放が基本です。送信payloadはnativeへ所有権を渡した時点でDart側をconsumedにします。</p>
+<figure class="editorial-diagram"><img src="popopo-ipc-dart-ffi-client-figure-3.png" alt="NativeCallableとPointerをDart isolate内で扱う境界図" /><figcaption>FFI接続は作成したisolateの中で一貫して利用します。</figcaption></figure>
+<h2>Flutter側の実装ルール</h2><ul><li>connectionを画面ごとではなく機能スコープで管理</li><li>すべてのresponseをtry/finallyでdispose</li><li>method名をtimeout errorへ含める</li><li>app終了時にconnectionをdispose</li></ul>
+<section class="sources"><h2>Sources</h2><ul><li><a href="https://github.com/POPOPOinc/popopo-ipc/tree/main/popopo_ipc_dart">popopo_ipc_dart</a></li><li><a href="https://dart.dev/interop/c-interop">Dart C interop</a></li><li><a href="https://api.dart.dev/dart-ffi/NativeCallable-class.html">NativeCallable</a></li><li><a href="https://api.dart.dev/dart-core/Finalizer-class.html">Finalizer</a></li></ul></section>
+</article></body></html>

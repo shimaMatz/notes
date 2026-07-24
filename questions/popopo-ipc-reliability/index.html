@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="description" content="popopo-ipcのtimeout、queue、再接続、監視を含む信頼性設計を解説します。" />
+<meta property="og:image" content="popopo-ipc-reliability-figure-1.png" />
+<title>popopo-ipcの信頼性設計：タイムアウト・キュー・再接続</title><link rel="stylesheet" href="../../styles/site.css" /></head>
+<body class="note"><article><p class="eyebrow">Kickoff Note / popopo-ipc 09</p>
+<h1>popopo-ipcの信頼性設計：タイムアウト・キュー・再接続</h1><p class="meta">最終更新: 2026-07-24</p>
+<p>端末内通信でも失敗はあります。UnityがまだListenしていない、queueが満杯、handlerが返さない、アプリがbackgroundへ移る、channelが閉じる、といった状態を前提にします。</p>
+<figure class="editorial-diagram"><img src="popopo-ipc-reliability-figure-1.png" alt="未接続、queue full、timeout、業務errorの障害地図" /><figcaption>失敗を分類すると、再接続・抑制・通知など回復方法を選べます。</figcaption></figure>
+<h2>失敗の分類</h2><table><thead><tr><th>失敗</th><th>検出</th><th>対応</th></tr></thead><tbody><tr><td>未接続</td><td>connect失敗</td><td>期限付きretry</td></tr><tr><td>queue full</td><td>send error</td><td>間引き・backoff</td></tr><tr><td>応答なし</td><td>timeout</td><td>handler破棄・UI通知</td></tr><tr><td>業務失敗</td><td>status code</td><td>契約に沿って処理</td></tr></tbody></table>
+<h2>backpressure</h2><p>queue上限128は安全弁です。高頻度の位置・姿勢イベントは全件を溜めるより最新値で上書きできる場合があります。重要commandと捨てられるtelemetryを別channelへ分ける設計も有効です。</p>
+<figure class="editorial-diagram"><img src="popopo-ipc-reliability-figure-2.png" alt="重要commandとtelemetryを分けるbackpressure設計図" /><figcaption>重要な要求と間引ける更新値で流量制御を分けます。</figcaption></figure>
+<h2>timeoutの決め方</h2><p>一律5秒ではなく、端末内計算、main thread処理、asset loadなどmethodの性質でSLOを分けます。timeout後にUnity処理が完了する可能性もあるため、変更系requestにはidempotencyを持たせます。</p>
+<h2>最低限のtelemetry</h2><ul><li>method別request数、成功率、p50/p95/p99</li><li>timeout、queue full、unknown method</li><li>pending request countとpool使用率</li><li>connect retry回数とchannel再生成</li></ul>
+<figure class="editorial-diagram"><img src="popopo-ipc-reliability-figure-3.png" alt="latency、timeout、pending、pool利用率の観測図" /><figcaption>速さだけでなく、キューとメモリの詰まりを同時に監視します。</figcaption></figure>
+<h2>障害演習</h2><p>Listenを3秒遅らせる、handlerを停止する、128件を超えてburst送信する、responseを破棄し忘れる、scene切替中にrequestする試験を自動化します。速さだけでなく回復できることが本番品質です。</p>
+<section class="sources"><h2>Sources</h2><ul><li><a href="https://github.com/POPOPOinc/popopo-ipc">popopo-ipc source</a></li><li><a href="https://sre.google/sre-book/handling-overload/">Google SRE: Handling Overload</a></li><li><a href="https://sre.google/sre-book/service-level-objectives/">Google SRE: SLOs</a></li></ul></section>
+</article></body></html>

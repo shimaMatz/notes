@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="description" content="popopo-ipcに必要な端末内インフラ、iOS・Android成果物、CI/CDと配布設計を整理します。" />
+<meta property="og:image" content="popopo-ipc-infrastructure-delivery-figure-1.png" />
+<title>popopo-ipcのインフラリソース：端末内ランタイムとビルド・配布基盤</title><link rel="stylesheet" href="../../styles/site.css" /></head>
+<body class="note"><article><p class="eyebrow">Kickoff Note / popopo-ipc 10</p>
+<h1>popopo-ipcのインフラリソース：端末内ランタイムとビルド・配布基盤</h1><p class="meta">最終更新: 2026-07-24</p>
+<p>popopo-ipcの通信は同一プロセス内で完結するため、message broker、database、API serverは必須ではありません。必要な「インフラ」は、端末内native runtimeと、複数platform向けbinaryを再現可能に作って配るpipelineです。</p>
+<figure class="editorial-diagram"><img src="popopo-ipc-infrastructure-delivery-figure-1.png" alt="Dart、Unity、Rust成果物を端末内アプリへ配置する図" /><figcaption>通信に必要なruntime resourceはモバイルアプリ内に配置されます。</figcaption></figure>
+<h2>実行時リソース</h2><table><thead><tr><th>resource</th><th>役割</th><th>配置</th></tr></thead><tbody><tr><td>Rust native library</td><td>channel・queue・buffer</td><td>アプリbinary内</td></tr><tr><td>Dart package</td><td>Flutter client API</td><td>pub dependency</td></tr><tr><td>Unity package</td><td>C# server API</td><td>UPM/package</td></tr><tr><td>native symbols</td><td>FFI entry point</td><td>Android .so / iOS link</td></tr></tbody></table>
+<h2>build matrix</h2><p>Androidは少なくともarm64-v8aを中心に必要ABIを決め、iOSはdeviceとsimulatorのarchitectureを扱います。Rust toolchain、Android NDK、Xcode、Unity、Flutterのversionを固定し、binaryとbindingを同じcommitから生成します。</p>
+<figure class="editorial-diagram"><img src="popopo-ipc-infrastructure-delivery-figure-2.png" alt="複数言語とiOS Androidを検証するCI build matrixの図" /><figcaption>同じcommitからbinding、native binary、package、sampleを作ります。</figcaption></figure>
+<h2>推奨CI pipeline</h2><ol><li>Rust format、clippy、unit test</li><li>target別native build</li><li>csbindgen生成差分check</li><li>Dart analyze/test</li><li>Unity EditMode/PlayMode test</li><li>sample appのiOS/Android build</li><li>version付きartifactとchecksumを公開</li></ol>
+<h2>クラウドリソースを足す条件</h2><p>ベンチマーク履歴、crash report、release artifact、package配布にはGitHub Actions/Artifacts/Releasesなどを利用できます。ただしpopopo-ipcのmessage本体をクラウドへ送る必要はありません。private dataを含むpayload logは既定で収集しない方針が安全です。</p>
+<figure class="editorial-diagram"><img src="popopo-ipc-infrastructure-delivery-figure-3.png" alt="同じversion tagで配布する互換成果物一式の図" /><figcaption>互換するDart、Unity、Android、iOS成果物を一組で配布します。</figcaption></figure>
+<h2>初期リリースの完成条件</h2><ul><li>対応platformとABIをREADMEへ明記</li><li>同一tagのDart・Unity・native互換表を公開</li><li>sample appでround-trip benchmarkを再現</li><li>license、third-party notice、checksumを同梱</li></ul>
+<section class="sources"><h2>Sources</h2><ul><li><a href="https://github.com/POPOPOinc/popopo-ipc">popopo-ipc repository</a></li><li><a href="https://doc.rust-lang.org/rustc/platform-support.html">Rust platform support</a></li><li><a href="https://developer.android.com/ndk/guides/abis">Android ABIs</a></li><li><a href="https://docs.github.com/actions">GitHub Actions</a></li></ul></section>
+</article></body></html>
