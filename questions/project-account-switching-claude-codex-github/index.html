@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta property="og:image" content="project-account-switching-claude-codex-github-figure-1.png" />
+    <title>作業ディレクトリだけで切り替えるClaude Code・Codex CLI・GitHubの複数アカウント設定</title>
+    <link rel="stylesheet" href="../../styles/site.css" />
+  </head>
+  <body class="note">
+    <article>
+      <p class="eyebrow">Technical Note</p>
+      <h1>作業ディレクトリだけで切り替えるClaude Code・Codex CLI・GitHubの複数アカウント設定</h1>
+      <p class="meta">最終更新: 2026-08-30</p>
+
+      <p>会社Aと会社B、または仕事用と個人用のプロジェクトを同じMacで扱うとき、怖いのは「いま、どの身分で操作しているか」が曖昧になることです。この記事ではmacOSとzshを前提に、作業ディレクトリへ入るだけで切り替えやすい構成を作ります。ただし、Gitの署名情報、GitHubへのSSH接続、GitHub CLI、Claude Code、Codex CLI、ブラウザのログインは、それぞれ別の仕組みです。</p>
+
+      <h2>先に結論：分ける対象と方式</h2>
+      <table>
+        <thead><tr><th>対象</th><th>切り替えるもの</th><th>推奨方式</th></tr></thead>
+        <tbody>
+          <tr><td>Git</td><td>コミットの名前・メールアドレス</td><td><code>includeIf "gitdir:..."</code></td></tr>
+          <tr><td>GitHub Git接続</td><td>push / fetchのSSH秘密鍵</td><td><code>core.sshCommand</code>またはSSH Host alias</td></tr>
+          <tr><td>GitHub CLI</td><td><code>gh</code>のログイン済みトークン</td><td><code>gh auth switch</code>、必要なら<code>GH_HOST</code></td></tr>
+          <tr><td>Claude Code</td><td>認証、履歴、設定、プラグイン</td><td><code>CLAUDE_CONFIG_DIR</code></td></tr>
+          <tr><td>Codex CLI</td><td>認証と<code>config.toml</code>などの状態</td><td><code>CODEX_HOME</code>。設定だけならprofile</td></tr>
+          <tr><td>ブラウザ版</td><td>Cookieによるログインセッション</td><td>ディレクトリとは連動しない。ブラウザプロファイルを分ける</td></tr>
+        </tbody>
+      </table>
+
+      <figure class="editorial-diagram">
+        <img src="project-account-switching-claude-codex-github-figure-1.png" alt="Git、SSH、GitHub CLI、Claude Code、Codex CLI、ブラウザの認証レイヤーを分けて管理する全体像" />
+        <figcaption>作業ディレクトリは入口であって、認証は別々に管理する。</figcaption>
+      </figure>
+
+      <h2>1. タイトル案・想定読者・構成案</h2>
+      <p>タイトル案は「作業ディレクトリだけで切り替えるClaude Code・Codex CLI・GitHubの複数アカウント設定」「混ぜないためのAI開発環境：Git、GitHub、Claude Code、Codex CLIをプロジェクト別に分離する」「macOSとzshで作る、会社別のGitHub・Claude Code・Codex CLI運用」の3つです。</p>
+      <p>想定読者は、複数の会社・顧客・個人プロジェクトを1台のMacで扱い、認証先の取り違えや誤pushを防ぎたい開発者です。記事の構成は、全体像、ディレクトリ設計、Git、SSH、GitHub CLI、Claude Code、Codex CLI、direnv、確認、トラブル、チーム共有、ブラウザ版の制約の順です。</p>
+
+      <h2>2. 推奨ディレクトリ構成</h2>
+      <p>プロジェクトの所属をパスで表現し、認証情報はプロジェクト内ではなくホームディレクトリの専用領域へ置きます。</p>
+      <pre><code>~/Develop/
+├── company-a/
+│   ├── app-one/
+│   └── app-two/
+└── company-b/
+    └── service-one/
+
+~/.ssh/
+├── id_ed25519_company_a
+└── id_ed25519_company_b
+
+~/.claude-company-a/   # Claude Codeの設定・認証
+~/.claude-company-b/
+~/.codex-company-a/    # Codex CLIのホーム・認証・設定
+~/.codex-company-b/</code></pre>
+      <p>パスがGit設定を決め、direnvがAI CLIへ渡す環境変数を決めます。似て見えても、各層は個別に確認します。</p>
+
+      <h2>3. Gitの名前・メールアドレスをincludeIfで分ける</h2>
+      <p>Gitの名前とメールアドレスは、コミットに記録されるメタデータです。GitHubのログインやSSH認証を切り替えるものではありません。</p>
+      <pre><code># ~/.gitconfig
+[user]
+    name = Default User
+    email = default@example.invalid
+
+[includeIf "gitdir:~/Develop/company-a/"]
+    path = ~/.gitconfig-company-a
+
+[includeIf "gitdir:~/Develop/company-b/"]
+    path = ~/.gitconfig-company-b</code></pre>
+      <pre><code># ~/.gitconfig-company-a
+[user]
+    name = Company A
+    email = you@company-a.example
+
+[core]
+    sshCommand = ssh -i ~/.ssh/id_ed25519_company_a -o IdentitiesOnly=yes</code></pre>
+      <p>B側も同じ形で、名前・メール・鍵をB用にします。確認はリポジトリ内で実行します。</p>
+      <pre><code>git config --show-origin --get user.email
+git config --show-origin --get core.sshCommand
+git rev-parse --show-toplevel</code></pre>
+
+      <h2>4. GitHubアカウントごとのSSH鍵</h2>
+      <p>SSH鍵はGitHubに接続するための認証手段です。コミットのメールアドレスとは別物です。秘密鍵は公開せず、公開鍵だけを該当アカウントへ登録します。</p>
+      <pre><code>ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_company_a -C "company-a-key"
+ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_company_b -C "company-b-key"
+chmod 600 ~/.ssh/id_ed25519_company_a ~/.ssh/id_ed25519_company_b
+ssh-add --apple-use-keychain ~/.ssh/id_ed25519_company_a
+ssh-add --apple-use-keychain ~/.ssh/id_ed25519_company_b</code></pre>
+      <p>鍵のコメントは識別用です。今回の例ではリポジトリごとの<code>core.sshCommand</code>に<code>IdentitiesOnly=yes</code>を付け、ssh-agentに複数の鍵があっても指定鍵を優先させます。</p>
+      <pre><code>ssh -T -i ~/.ssh/id_ed25519_company_a -o IdentitiesOnly=yes git@github.com
+ssh -T -i ~/.ssh/id_ed25519_company_b -o IdentitiesOnly=yes git@github.com</code></pre>
+      <p>リポジトリが多い場合は、GitHub公式のSSH Host alias方式で<code>git@github-company-a:OWNER/REPO.git</code>のようにremote URLを分ける方法もあります。</p>
+
+      <figure class="editorial-diagram">
+        <img src="project-account-switching-claude-codex-github-figure-2.png" alt="コミット情報、SSH鍵、CLI認証を別レイヤーとして扱う構成" />
+        <figcaption>コミット、接続、CLIの認証は別レイヤーとして確認する。</figcaption>
+      </figure>
+
+      <h2>5. GitHub CLIのログイン状態は別管理</h2>
+      <p><code>gh</code>のログイン状態は、GitのSSH鍵やコミット名とは独立しています。同じGitHub.com上の複数アカウントは<code>gh auth login</code>で追加し、<code>gh auth switch</code>で切り替えます。</p>
+      <pre><code>gh auth login
+gh auth status
+gh auth switch
+gh repo view</code></pre>
+      <p>リポジトリの文脈があるコマンドは対象を推測できる場合がありますが、アカウント単位の一覧などは曖昧です。<code>GH_HOST</code>や<code>--hostname</code>で対象を明示できます。direnvから<code>gh auth switch</code>を自動実行するのは、状態変更を隠すためおすすめしません。</p>
+
+      <h2>6. Claude Codeの設定分離</h2>
+      <p>Claude Codeは<code>CLAUDE_CONFIG_DIR</code>で設定ディレクトリを変更できます。公式ドキュメントでは、設定、認証、セッション履歴、プラグインなどがこの領域に保存され、複数アカウントを並行して使う用途が示されています。</p>
+      <pre><code>alias claude-company-a='CLAUDE_CONFIG_DIR="$HOME/.claude-company-a" claude'
+alias claude-company-b='CLAUDE_CONFIG_DIR="$HOME/.claude-company-b" claude'</code></pre>
+      <p>初回はそれぞれのコマンドから<code>/login</code>、または現行CLIの<code>claude auth login</code>を実行します。ログアウトは<code>/logout</code>または<code>claude auth logout</code>です。</p>
+      <p>Claude Pro / Max / Team / EnterpriseのサブスクリプションOAuthと、Claude ConsoleのAPIキーは用途と請求が異なります。<code>ANTHROPIC_API_KEY</code>が存在すると、対話モードでは承認後、非対話モードでは常にAPIキーが優先されるため、サブスクリプションを使うシェルには古いAPIキーを残さないでください。</p>
+      <p><code>CLAUDE_CONFIG_DIR</code>を分けても、プロジェクト内の<code>CLAUDE.md</code>や<code>.claude</code>は別の設定源として読まれます。チーム共有の指示と個人の認証・履歴を分けましょう。</p>
+
+      <h2>7. Codex CLIの設定・認証分離</h2>
+      <p>Codex CLIは仕様更新が速いため、最終確認にはインストール済みCLIの<code>codex --help</code>と公式リポジトリを使います。現行の公式実装では、ユーザー設定の基本は<code>$CODEX_HOME/config.toml</code>で、<code>CODEX_HOME</code>はホームディレクトリを変更する環境変数です。</p>
+      <p>認証はChatGPTでのログイン（<code>codex --login</code>）またはOpenAI APIキー方式があります。前者はChatGPTのプラン・ログインに結び付き、後者はAPIの組織・課金に結び付くため、同じものとして扱いません。</p>
+      <pre><code># プロジェクト別に完全に状態を分ける例
+export CODEX_HOME="$HOME/.codex-company-a"
+codex --login</code></pre>
+      <p><code>CODEX_HOME</code>を分けると、認証状態、履歴、ログ、SQLiteの状態、ユーザー設定をまとめて分離しやすい反面、設定を二重管理します。設定だけを切り替える場合は、現行実装の<code>config.toml</code>にある<code>profiles</code>と<code>--profile</code>、または信頼済みリポジトリの<code>.codex/config.toml</code>を検討します。</p>
+      <pre><code># $CODEX_HOME/config.toml
+profile = "company_a"
+
+[profiles.company_a]
+model = "gpt-5"
+approval_policy = "on-request"
+
+[profiles.company_b]
+model = "gpt-5"
+approval_policy = "on-request"
+
+codex --profile company_a</code></pre>
+      <p>profileは主にモデル、承認、サンドボックスなどの設定をまとめる機能で、ChatGPTアカウントのログインセッションを別アカウントにする機能とは限りません。APIキーは秘密管理ツールやCIのsecret storeから実行時に注入し、<code>.codex</code>には保存しません。</p>
+
+      <h2>8. direnvでディレクトリ移動に追随させる</h2>
+      <p>direnvは、ディレクトリへ入ったときに<code>.envrc</code>を読み、出たときに環境変数を戻します。まずzshのフックを有効にし、各プロジェクトで<code>direnv allow</code>を一度だけ実行します。</p>
+      <pre><code># ~/.zshrc
+eval "$(direnv hook zsh)"
+
+# ~/Develop/company-a/.envrc
+export CLAUDE_CONFIG_DIR="$HOME/.claude-company-a"
+export CODEX_HOME="$HOME/.codex-company-a"
+export PROJECT_ACCOUNT="company-a"
+
+# ~/Develop/company-b/.envrc
+export CLAUDE_CONFIG_DIR="$HOME/.claude-company-b"
+export CODEX_HOME="$HOME/.codex-company-b"
+export PROJECT_ACCOUNT="company-b"
+
+direnv allow ~/Develop/company-a
+direnv allow ~/Develop/company-b</code></pre>
+      <p><code>.envrc</code>にはパスや識別子だけを置きます。<code>ANTHROPIC_API_KEY</code>、<code>OPENAI_API_KEY</code>、GitHub token、OAuth tokenを直接書かないでください。必要ならmacOSのキーチェーン、1Passwordなどの秘密管理ツール、CIのsecret storeから一時的に取得します。</p>
+
+      <figure class="editorial-diagram">
+        <img src="project-account-switching-claude-codex-github-figure-3.png" alt="direnvでプロジェクト別の設定パスを切り替え、秘密を保管庫に残す仕組み" />
+        <figcaption>自動化するのはパス、秘密は保管庫に残す。</figcaption>
+      </figure>
+
+      <h2>9. 動作確認コマンド</h2>
+      <p>値そのものが秘密になり得るものは表示せず、存在確認だけにします。</p>
+      <pre><code>pwd
+direnv status
+env | rg '^(PROJECT_ACCOUNT|CLAUDE_CONFIG_DIR|CODEX_HOME)='
+
+git config --show-origin --get user.name
+git config --show-origin --get user.email
+git config --show-origin --get core.sshCommand
+git remote -v
+
+ssh -G git@github.com | rg '^(user|hostname|identityfile|identitiesonly) '
+gh auth status
+claude auth status --text
+codex --version
+codex --help
+test -f "$CODEX_HOME/config.toml" && echo "Codex config exists"</code></pre>
+
+      <h2>10. よくあるトラブル</h2>
+      <ul>
+        <li><strong>コミットは正しいがpush先が違う：</strong>コミット名・メールはGitの記録、push先と鍵はremote・SSHの問題です。<code>git remote -v</code>と<code>core.sshCommand</code>を別々に確認します。</li>
+        <li><strong>Claudeが別アカウントになる：</strong><code>CLAUDE_CONFIG_DIR</code>、<code>claude auth status --text</code>、<code>/status</code>を確認し、不要な<code>ANTHROPIC_API_KEY</code>を<code>unset</code>します。</li>
+        <li><strong>Codexの設定が効かない：</strong><code>CODEX_HOME</code>、<code>codex --help</code>、公式リポジトリの設定仕様を確認します。古い記事にある環境変数名をそのまま信じません。</li>
+        <li><strong>direnvが動かない：</strong><code>direnv allow</code>、<code>direnv status</code>、親ディレクトリの<code>.envrc</code>を確認します。</li>
+        <li><strong>ブラウザで別アカウントにならない：</strong>ClaudeやChatGPTのWeb版は、ターミナルの環境変数や作業ディレクトリを見ません。ブラウザプロファイルを分けます。</li>
+      </ul>
+
+      <h2>11. チーム開発で共有してよいもの・いけないもの</h2>
+      <p>共有してよいのは、Git設定の設計方針、remote URLの形式、<code>.envrc.example</code>の変数名、秘密でない<code>CLAUDE.md</code>やCodex設定です。共有してはいけないのは、秘密鍵、APIキー、OAuth token、<code>auth.json</code>、Claudeの認証ファイル、個人の履歴やログです。</p>
+      <p><code>.envrc</code>や<code>.codex</code>をリポジトリに置く場合は秘密を含まないことをレビューし、必要なら<code>.gitignore</code>でローカルファイルを除外します。push前にremote、Gitのメール、SSH、<code>gh auth status</code>を確認するチェックリストも用意します。</p>
+
+      <h2>12. 仕様上の制約</h2>
+      <p>この構成は「可能な範囲の自動切り替え」です。Gitの<code>includeIf</code>はGit設定だけを変え、GitHub CLIのアカウントは必ずしも変えません。Claude Codeの<code>CLAUDE_CONFIG_DIR</code>はCLIの設定・認証領域を分けますが、ブラウザ版のCookieは変えません。Codex CLIは<code>CODEX_HOME</code>、profile、プロジェクト設定の役割が異なり、ログインアカウントまで分かれるかはバージョン・ログイン方式によって異なります。更新時は公式ドキュメントと<code>codex --help</code>を再確認してください。</p>
+      <p>サブスクリプションOAuthとAPIキーは「同じサービスの別名」ではありません。契約した製品の利用枠、APIの組織・課金、データ保持、利用規約を確認してから選びます。</p>
+
+      <h2>まとめ</h2>
+      <p>安全な切り替えの要点は、アカウントという一語で全部を扱わないことです。コミットの名前、SSH鍵、<code>gh</code>のトークン、Claude Codeの設定ディレクトリ、Codex CLIのホームを別々に設計し、direnvはパスと非秘密の識別子だけを自動化します。確認コマンドを残しておくことが、誤pushや誤請求を見つける最後の防波堤になります。</p>
+
+      <section class="sources">
+        <h2>Sources</h2>
+        <ul>
+          <li><a href="https://code.claude.com/docs/en/env-vars">Claude Code: Environment variables</a></li>
+          <li><a href="https://code.claude.com/docs/en/authentication">Claude Code: Authentication</a></li>
+          <li><a href="https://code.claude.com/docs/en/claude-directory">Claude Code: Explore the .claude directory</a></li>
+          <li><a href="https://help.openai.com/en/articles/11381614-api-codex-cli-and-sign-in-with-chatgpt">OpenAI Help: Codex CLI and Sign in with ChatGPT</a></li>
+          <li><a href="https://github.com/openai/codex/blob/main/codex-rs/config/src/loader/mod.rs">OpenAI Codex repository: configuration layers</a></li>
+          <li><a href="https://github.com/openai/codex/blob/main/codex-rs/config/src/config_toml.rs">OpenAI Codex repository: config.toml schema</a></li>
+          <li><a href="https://docs.github.com/en/github-cli/github-cli/using-multiple-accounts">GitHub Docs: Using the GitHub CLI across GitHub platforms</a></li>
+          <li><a href="https://docs.github.com/en/account-and-profile/how-tos/account-management/managing-multiple-accounts">GitHub Docs: Managing multiple accounts</a></li>
+        </ul>
+      </section>
+    </article>
+  </body>
+</html>
