@@ -6,6 +6,7 @@ import { join } from "node:path";
 import NoteArchive from "../components/NoteArchive.astro";
 import SiteHeader from "../components/SiteHeader.astro";
 import SiteSidebar from "../components/SiteSidebar.astro";
+import Bookshelf from "../components/Bookshelf.astro";
 import { loadNotes } from "../lib/notes";
 
 const notes = await loadNotes();
@@ -34,6 +35,8 @@ const styleVersion = createHash("sha256").update(stylesheet).digest("hex").slice
         <p>{notes.length} notes</p>
       </div>
     </section>
+
+    <Bookshelf />
 
     <main class="content-shell" id="notes">
       <NoteArchive notes={notes} />
